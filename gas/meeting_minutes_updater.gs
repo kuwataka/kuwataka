@@ -66,9 +66,13 @@ function checkNewMeetingTranscripts() {
       continue;
     }
 
-    // 末尾に区切り線と内容を追記
+    // 末尾に区切り線とファイル名見出し、内容を追記
     body.appendHorizontalRule();
-    body.appendParagraph(content);
+    body.appendParagraph(file.getName()).setHeading(DocumentApp.ParagraphHeading.HEADING2);
+    const lines = content.split('\n');
+    for (const line of lines) {
+      body.appendParagraph(line);
+    }
 
     // 処理済みとして記録
     processedIds.add(file.getId());
@@ -96,8 +100,8 @@ function checkNewMeetingTranscripts() {
  * 例: "議事録まとめ（2025/5/19~2026/05/11)" → Date(2026,4,11)
  */
 function extractCurrentLatestDate(title) {
-  // 末尾の日付部分を抽出: ~YYYY/MM/DD) のパターン
-  const match = title.match(/~(\d{4})\/(\d{2})\/(\d{2})/);
+  // 末尾の日付部分を抽出: ~YYYY/M/D) または ~YYYY/MM/DD) のパターン
+  const match = title.match(/~(\d{4})\/(\d{1,2})\/(\d{1,2})/);
   if (match) {
     return new Date(parseInt(match[1]), parseInt(match[2]) - 1, parseInt(match[3]));
   }
@@ -133,8 +137,8 @@ function updateSummaryDocTitle(latestDate) {
   const day = String(latestDate.getDate()).padStart(2, '0');
   const newDateStr = `${year}/${month}/${day}`;
 
-  // "~日付)" の部分を置換
-  const newTitle = currentTitle.replace(/~[\d/年月日-]+\)/, `~${newDateStr})`);
+  // "~日付)" または "~日付）" の部分を置換（全角・半角括弧どちらにも対応）
+  const newTitle = currentTitle.replace(/~[\d/年月日-]+[）)]/, `~${newDateStr})`);
 
   if (newTitle !== currentTitle) {
     file.setName(newTitle);
