@@ -16,7 +16,8 @@
 // ========== 設定 ==========
 
 // 「議事録まとめ」ドキュメントのID（URLの /d/ と /edit の間の文字列）
-const SUMMARY_DOC_ID = '1bh_KLkifsF8eyDMVB1vD2BwmKzJQwqfgYAvgr4UUSoE';
+// 現在のドキュメント: 議事録まとめ（2025/5/19~2026/05/13)
+const SUMMARY_DOC_ID = '1TsJhRFlyflHaaaQJO_23Qkz9f0y84gk9nfVy49YxOFc';
 
 // 処理済みファイルIDを記録するPropertiesServiceのキー
 const PROCESSED_KEY = 'processedTranscriptIds';
@@ -96,8 +97,8 @@ function checkNewMeetingTranscripts() {
  * 例: "議事録まとめ（2025/5/19~2026/05/11)" → Date(2026,4,11)
  */
 function extractCurrentLatestDate(title) {
-  // 末尾の日付部分を抽出: ~YYYY/MM/DD) のパターン
-  const match = title.match(/~(\d{4})\/(\d{2})\/(\d{2})/);
+  // 末尾の日付部分を抽出: ~YYYY/MM/DD) または ~YYYY/MM/DD） のパターン
+  const match = title.match(/~(\d{4})\/(\d{2})\/(\d{2})[）)]/u);
   if (match) {
     return new Date(parseInt(match[1]), parseInt(match[2]) - 1, parseInt(match[3]));
   }
@@ -133,8 +134,8 @@ function updateSummaryDocTitle(latestDate) {
   const day = String(latestDate.getDate()).padStart(2, '0');
   const newDateStr = `${year}/${month}/${day}`;
 
-  // "~日付)" の部分を置換
-  const newTitle = currentTitle.replace(/~[\d/年月日-]+\)/, `~${newDateStr})`);
+  // "~日付)" または "~日付）" の部分を置換（全角・半角括弧両対応）
+  const newTitle = currentTitle.replace(/~[\d/年月日-]+[）)]/u, `~${newDateStr})`);
 
   if (newTitle !== currentTitle) {
     file.setName(newTitle);
@@ -207,4 +208,19 @@ function resetProcessedIds() {
   const props = PropertiesService.getScriptProperties();
   props.deleteProperty(PROCESSED_KEY);
   Logger.log('処理済みIDをリセットしました。');
+}
+
+/**
+ * 初回セットアップ: すでにドキュメントに追記済みの文字起こしファイルを処理済みとして登録する
+ * デプロイ後、トリガー設定の前に一度だけ実行してください
+ */
+function initializeProcessedIds() {
+  // 現在のドキュメント（2026/05/13版）にすでに含まれているファイルID
+  const alreadyProcessed = [
+    '1RlQntsGdR34UNQPxUrt6MfV86qyrPzPnvhq3B-FcLgc', // ノウハウバンク社内 - 2026/05/11
+    '1puqiMn_V7-oJPsVUIqpHJJZSrRbuz-oz9gyMXeVKDm4', // エンライト&ノウハウバンク - 2026/05/13
+  ];
+  const idSet = new Set(alreadyProcessed);
+  saveProcessedIds(idSet);
+  Logger.log(`処理済みIDを初期化しました（${alreadyProcessed.length}件）`);
 }
