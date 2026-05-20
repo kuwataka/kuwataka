@@ -16,7 +16,7 @@
 // ========== 設定 ==========
 
 // 「議事録まとめ」ドキュメントのID（URLの /d/ と /edit の間の文字列）
-const SUMMARY_DOC_ID = '1bh_KLkifsF8eyDMVB1vD2BwmKzJQwqfgYAvgr4UUSoE';
+const SUMMARY_DOC_ID = '1q4zbeM2cP9GFE_nwi0T-LLb-iH2kzCCFH6DfiWxATqY';
 
 // 処理済みファイルIDを記録するPropertiesServiceのキー
 const PROCESSED_KEY = 'processedTranscriptIds';
@@ -133,8 +133,8 @@ function updateSummaryDocTitle(latestDate) {
   const day = String(latestDate.getDate()).padStart(2, '0');
   const newDateStr = `${year}/${month}/${day}`;
 
-  // "~日付)" の部分を置換
-  const newTitle = currentTitle.replace(/~[\d/年月日-]+\)/, `~${newDateStr})`);
+  // "~日付)" or "~日付）" の部分を置換（全角・半角括弧どちらにも対応）
+  const newTitle = currentTitle.replace(/~[\d/年月日-]+[)）]/, `~${newDateStr})`);
 
   if (newTitle !== currentTitle) {
     file.setName(newTitle);
