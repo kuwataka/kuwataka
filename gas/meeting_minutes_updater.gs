@@ -31,9 +31,9 @@ const TRANSCRIPT_PATTERNS = [
 // ファイルタイトルから会議日を抽出する正規表現パターン
 // 例: "ノウハウバンク社内 - 2026/05/11 10:01 JST - Gemini によるメモ"
 const DATE_PATTERNS = [
-  /(\d{4})\/(\d{2})\/(\d{2})/,       // 2026/05/11
-  /(\d{4})-(\d{2})-(\d{2})/,         // 2026-05-11
-  /(\d{4})年(\d{1,2})月(\d{1,2})日/,  // 2026年5月11日
+  /(\d{4})\/(\d{1,2})\/(\d{1,2})/,       // 2026/05/11 or 2026/5/11
+  /(\d{4})-(\d{1,2})-(\d{1,2})/,         // 2026-05-11 or 2026-5-11
+  /(\d{4})年(\d{1,2})月(\d{1,2})日/,     // 2026年5月11日
 ];
 
 // =========================================
@@ -59,18 +59,9 @@ function checkNewMeetingTranscripts() {
 
   for (const file of transcriptFiles) {
     const fileDate = extractDateFromTitle(file.getName());
-    const content = getDocumentContent(file);
 
-    if (!content) {
-      Logger.log(`内容を取得できませんでした: ${file.getName()}`);
-      continue;
-    }
+    appendTranscriptToDoc(body, file, fileDate);
 
-    // 末尾に区切り線と内容を追記
-    body.appendHorizontalRule();
-    body.appendParagraph(content);
-
-    // 処理済みとして記録
     processedIds.add(file.getId());
 
     if (fileDate && (!latestMeetingDate || fileDate > latestMeetingDate)) {
@@ -92,12 +83,38 @@ function checkNewMeetingTranscripts() {
 }
 
 /**
+ * 文字起こし内容をドキュメント末尾に追記する
+ * テキストを行単位で追加してフォーマットを保持する
+ */
+function appendTranscriptToDoc(body, file, fileDate) {
+  // 区切り線
+  body.appendHorizontalRule();
+
+  // ヘッダー（会議日 + ソースファイル名）
+  const dateLabel = fileDate ? formatDate(fileDate) : '日付不明';
+  const header = body.appendParagraph(`【会議: ${dateLabel}】${file.getName()}`);
+  header.setHeading(DocumentApp.ParagraphHeading.HEADING3);
+
+  // 内容をテキストとして取得して行単位で追加
+  const content = getDocumentText(file);
+  if (!content) {
+    body.appendParagraph('（内容を取得できませんでした）');
+    return;
+  }
+
+  const lines = content.split('\n');
+  for (const line of lines) {
+    body.appendParagraph(line);
+  }
+}
+
+/**
  * 議事録まとめのファイル名から現在の最新日付を取得する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → Date(2026,4,11)
+ * 例: "議事録まとめ（2025/5/19~2026/05/11）" → Date(2026,4,11)
+ * 全角括弧 ）と半角括弧 ) の両方に対応
  */
 function extractCurrentLatestDate(title) {
-  // 末尾の日付部分を抽出: ~YYYY/MM/DD) のパターン
-  const match = title.match(/~(\d{4})\/(\d{2})\/(\d{2})/);
+  const match = title.match(/~(\d{4})\/(\d{1,2})\/(\d{1,2})[）)]/);
   if (match) {
     return new Date(parseInt(match[1]), parseInt(match[2]) - 1, parseInt(match[3]));
   }
@@ -122,24 +139,34 @@ function extractDateFromTitle(title) {
 
 /**
  * 議事録まとめのタイトルを最新会議日で更新する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → "議事録まとめ（2025/5/19~2026/05/18)"
+ * 例: "議事録まとめ（2025/5/19~2026/05/11）" → "議事録まとめ（2025/5/19~2026/05/18）"
+ * 全角括弧 ）と半角括弧 ) の両方に対応
  */
 function updateSummaryDocTitle(latestDate) {
   const file = DriveApp.getFileById(SUMMARY_DOC_ID);
   const currentTitle = file.getName();
 
-  const year = latestDate.getFullYear();
-  const month = String(latestDate.getMonth() + 1).padStart(2, '0');
-  const day = String(latestDate.getDate()).padStart(2, '0');
-  const newDateStr = `${year}/${month}/${day}`;
+  const newDateStr = formatDate(latestDate);
 
-  // "~日付)" の部分を置換
-  const newTitle = currentTitle.replace(/~[\d/年月日-]+\)/, `~${newDateStr})`);
+  // "~日付）" または "~日付)" の部分を置換（全角・半角両対応）
+  const newTitle = currentTitle.replace(/~[\d/年月日-]+([）)])/, `~${newDateStr}$1`);
 
   if (newTitle !== currentTitle) {
     file.setName(newTitle);
     Logger.log(`ファイル名更新: "${currentTitle}" → "${newTitle}"`);
+  } else {
+    Logger.log(`ファイル名は変更不要 (パターン不一致): "${currentTitle}"`);
   }
+}
+
+/**
+ * Dateオブジェクトを "YYYY/MM/DD" 形式の文字列に変換する
+ */
+function formatDate(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}/${month}/${day}`;
 }
 
 /**
@@ -170,9 +197,9 @@ function findNewTranscriptFiles(processedIds) {
 }
 
 /**
- * Google DocumentファイルからプレーンテキストでBodyを取得する
+ * Google DocumentファイルからプレーンテキストのBodyを取得する
  */
-function getDocumentContent(file) {
+function getDocumentText(file) {
   try {
     const doc = DocumentApp.openById(file.getId());
     return doc.getBody().getText();
