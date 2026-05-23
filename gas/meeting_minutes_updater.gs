@@ -1,22 +1,22 @@
 /**
  * 会議文字起こし自動まとめスクリプト
  *
- * Google Meetの文字起こしファイル（Gemini メモ）がDriveに追加されたとき、
+ * Google MeetのGeminiメモがDriveに追加されたとき、
  * 「議事録まとめ」ドキュメントの末尾にその内容を追記し、
  * ファイル名の最新会議日を更新する。
  *
  * 【セットアップ手順】
  * 1. Google Apps Script (script.google.com) で新しいプロジェクトを作成
  * 2. このファイルの内容を貼り付ける
- * 3. SUMMARY_DOC_ID を「議事録まとめ」ドキュメントのIDに変更する
+ * 3. 「実行 > initializeProcessedIds を実行」で初期化（既存ファイルを処理済み登録）
  * 4. 「実行 > checkNewMeetingTranscripts を実行」でテスト
- * 5. トリガーを設定: 「時間主導型」> 「時間ベースのタイマー」> 「1時間おき」
+ * 5. トリガーを設定: 「時間主導型」>「時間ベースのタイマー」>「1時間おき」
  */
 
 // ========== 設定 ==========
 
 // 「議事録まとめ」ドキュメントのID（URLの /d/ と /edit の間の文字列）
-const SUMMARY_DOC_ID = '1bh_KLkifsF8eyDMVB1vD2BwmKzJQwqfgYAvgr4UUSoE';
+const SUMMARY_DOC_ID = '1q4zbeM2cP9GFE_nwi0T-LLb-iH2kzCCFH6DfiWxATqY';
 
 // 処理済みファイルIDを記録するPropertiesServiceのキー
 const PROCESSED_KEY = 'processedTranscriptIds';
@@ -29,11 +29,11 @@ const TRANSCRIPT_PATTERNS = [
 ];
 
 // ファイルタイトルから会議日を抽出する正規表現パターン
-// 例: "ノウハウバンク社内 - 2026/05/11 10:01 JST - Gemini によるメモ"
+// 例: "ノウハウバンク社内 - 2026/05/18 10:00 JST - Gemini によるメモ"
 const DATE_PATTERNS = [
-  /(\d{4})\/(\d{2})\/(\d{2})/,       // 2026/05/11
-  /(\d{4})-(\d{2})-(\d{2})/,         // 2026-05-11
-  /(\d{4})年(\d{1,2})月(\d{1,2})日/,  // 2026年5月11日
+  /(\d{4})\/(\d{2})\/(\d{2})/,       // 2026/05/18
+  /(\d{4})-(\d{2})-(\d{2})/,         // 2026-05-18
+  /(\d{4})年(\d{1,2})月(\d{1,2})日/,  // 2026年5月18日
 ];
 
 // =========================================
@@ -43,7 +43,6 @@ const DATE_PATTERNS = [
  */
 function checkNewMeetingTranscripts() {
   const processedIds = getProcessedIds();
-  const summaryDoc = DocumentApp.openById(SUMMARY_DOC_ID);
   const transcriptFiles = findNewTranscriptFiles(processedIds);
 
   if (transcriptFiles.length === 0) {
@@ -54,6 +53,7 @@ function checkNewMeetingTranscripts() {
   // 作成日順にソート（古い順）
   transcriptFiles.sort((a, b) => a.getDateCreated() - b.getDateCreated());
 
+  const summaryDoc = DocumentApp.openById(SUMMARY_DOC_ID);
   let latestMeetingDate = extractCurrentLatestDate(summaryDoc.getName());
   const body = summaryDoc.getBody();
 
@@ -70,7 +70,6 @@ function checkNewMeetingTranscripts() {
     body.appendHorizontalRule();
     body.appendParagraph(content);
 
-    // 処理済みとして記録
     processedIds.add(file.getId());
 
     if (fileDate && (!latestMeetingDate || fileDate > latestMeetingDate)) {
@@ -82,7 +81,6 @@ function checkNewMeetingTranscripts() {
 
   summaryDoc.saveAndClose();
 
-  // ファイル名を更新
   if (latestMeetingDate) {
     updateSummaryDocTitle(latestMeetingDate);
   }
@@ -92,11 +90,36 @@ function checkNewMeetingTranscripts() {
 }
 
 /**
+ * 初期化: 既存の文字起こしファイルをすべて処理済みとしてマークする
+ * 初回セットアップ時に一度だけ実行すること
+ */
+function initializeProcessedIds() {
+  const processedIds = getProcessedIds();
+  let count = 0;
+
+  for (const pattern of TRANSCRIPT_PATTERNS) {
+    const query = `title contains '${pattern}' and mimeType = 'application/vnd.google-apps.document'`;
+    const files = DriveApp.searchFiles(query);
+
+    while (files.hasNext()) {
+      const file = files.next();
+      if (file.getId() !== SUMMARY_DOC_ID && !processedIds.has(file.getId())) {
+        processedIds.add(file.getId());
+        Logger.log(`初期化登録: ${file.getName()}`);
+        count++;
+      }
+    }
+  }
+
+  saveProcessedIds(processedIds);
+  Logger.log(`初期化完了: ${count}件のファイルを処理済みとして登録しました。`);
+}
+
+/**
  * 議事録まとめのファイル名から現在の最新日付を取得する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → Date(2026,4,11)
+ * 例: "議事録まとめ（2025/5/19~2026/05/18）" → Date(2026,4,18)
  */
 function extractCurrentLatestDate(title) {
-  // 末尾の日付部分を抽出: ~YYYY/MM/DD) のパターン
   const match = title.match(/~(\d{4})\/(\d{2})\/(\d{2})/);
   if (match) {
     return new Date(parseInt(match[1]), parseInt(match[2]) - 1, parseInt(match[3]));
@@ -122,7 +145,8 @@ function extractDateFromTitle(title) {
 
 /**
  * 議事録まとめのタイトルを最新会議日で更新する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → "議事録まとめ（2025/5/19~2026/05/18)"
+ * 全角「）」・半角「)」どちらにも対応
+ * 例: "議事録まとめ（2025/5/19~2026/05/18）" → "議事録まとめ（2025/5/19~2026/05/27）"
  */
 function updateSummaryDocTitle(latestDate) {
   const file = DriveApp.getFileById(SUMMARY_DOC_ID);
@@ -133,8 +157,8 @@ function updateSummaryDocTitle(latestDate) {
   const day = String(latestDate.getDate()).padStart(2, '0');
   const newDateStr = `${year}/${month}/${day}`;
 
-  // "~日付)" の部分を置換
-  const newTitle = currentTitle.replace(/~[\d/年月日-]+\)/, `~${newDateStr})`);
+  // 全角「）」・半角「)」どちらも置換対象にする
+  const newTitle = currentTitle.replace(/~[\d/年月日-]+[）)]/u, `~${newDateStr}）`);
 
   if (newTitle !== currentTitle) {
     file.setName(newTitle);
@@ -170,7 +194,7 @@ function findNewTranscriptFiles(processedIds) {
 }
 
 /**
- * Google DocumentファイルからプレーンテキストでBodyを取得する
+ * Google DocumentファイルからプレーンテキストのBody内容を取得する
  */
 function getDocumentContent(file) {
   try {
