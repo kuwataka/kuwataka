@@ -25,6 +25,7 @@ const PROCESSED_KEY = 'processedTranscriptIds';
 const TRANSCRIPT_PATTERNS = [
   'Gemini によるメモ',
   'Gemini によるノート',
+  'Gemini メモ',
   '文字起こし',
 ];
 
@@ -66,9 +67,16 @@ function checkNewMeetingTranscripts() {
       continue;
     }
 
-    // 末尾に区切り線と内容を追記
+    // 末尾に区切り線・会議タイトル・内容を追記
     body.appendHorizontalRule();
-    body.appendParagraph(content);
+
+    const headerText = fileDate
+      ? formatDateHeader(file.getName(), fileDate)
+      : file.getName();
+    const headerPara = body.appendParagraph(headerText);
+    headerPara.setHeading(DocumentApp.ParagraphHeading.HEADING2);
+
+    appendContentLines(body, content);
 
     // 処理済みとして記録
     processedIds.add(file.getId());
@@ -93,10 +101,10 @@ function checkNewMeetingTranscripts() {
 
 /**
  * 議事録まとめのファイル名から現在の最新日付を取得する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → Date(2026,4,11)
+ * 例: "議事録まとめ（2025/5/19~2026/05/11）" → Date(2026,4,11)
  */
 function extractCurrentLatestDate(title) {
-  // 末尾の日付部分を抽出: ~YYYY/MM/DD) のパターン
+  // 末尾の日付部分を抽出: ~YYYY/MM/DD のパターン
   const match = title.match(/~(\d{4})\/(\d{2})\/(\d{2})/);
   if (match) {
     return new Date(parseInt(match[1]), parseInt(match[2]) - 1, parseInt(match[3]));
@@ -121,8 +129,32 @@ function extractDateFromTitle(title) {
 }
 
 /**
+ * 追記するヘッダーテキストを生成する
+ * 例: "【2026/05/11】ノウハウバンク社内ミーティング"
+ */
+function formatDateHeader(fileName, date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `【${y}/${m}/${d}】${fileName}`;
+}
+
+/**
+ * 複数行テキストをパラグラフ単位で追記する
+ */
+function appendContentLines(body, content) {
+  const lines = content.split('\n');
+  for (const line of lines) {
+    body.appendParagraph(line);
+  }
+}
+
+/**
  * 議事録まとめのタイトルを最新会議日で更新する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → "議事録まとめ（2025/5/19~2026/05/18)"
+ * 対応形式:
+ *   議事録まとめ（2025/5/19~最新会議日）  ← 初回（全角括弧）
+ *   議事録まとめ（2025/5/19~2026/05/11）  ← 更新後（全角括弧）
+ *   議事録まとめ(2025/5/19~2026/05/11)   ← ASCII括弧にも対応
  */
 function updateSummaryDocTitle(latestDate) {
   const file = DriveApp.getFileById(SUMMARY_DOC_ID);
@@ -133,12 +165,15 @@ function updateSummaryDocTitle(latestDate) {
   const day = String(latestDate.getDate()).padStart(2, '0');
   const newDateStr = `${year}/${month}/${day}`;
 
-  // "~日付)" の部分を置換
-  const newTitle = currentTitle.replace(/~[\d/年月日-]+\)/, `~${newDateStr})`);
+  // "~（任意の文字）" + 全角/ASCII 閉じ括弧 を置換
+  // 例: ~最新会議日）, ~2026/05/11）, ~2026/05/11) すべてに対応
+  const newTitle = currentTitle.replace(/~[^）)]+[）)]/, `~${newDateStr}）`);
 
   if (newTitle !== currentTitle) {
     file.setName(newTitle);
     Logger.log(`ファイル名更新: "${currentTitle}" → "${newTitle}"`);
+  } else {
+    Logger.log(`ファイル名変更なし（最新日付は既に ${newDateStr}）`);
   }
 }
 
