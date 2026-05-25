@@ -16,7 +16,7 @@
 // ========== 設定 ==========
 
 // 「議事録まとめ」ドキュメントのID（URLの /d/ と /edit の間の文字列）
-const SUMMARY_DOC_ID = '1bh_KLkifsF8eyDMVB1vD2BwmKzJQwqfgYAvgr4UUSoE';
+const SUMMARY_DOC_ID = '1q4zbeM2cP9GFE_nwi0T-LLb-iH2kzCCFH6DfiWxATqY';
 
 // 処理済みファイルIDを記録するPropertiesServiceのキー
 const PROCESSED_KEY = 'processedTranscriptIds';
@@ -66,9 +66,12 @@ function checkNewMeetingTranscripts() {
       continue;
     }
 
-    // 末尾に区切り線と内容を追記
+    // 末尾に区切り線と内容を追記（段落ごとに追加）
     body.appendHorizontalRule();
-    body.appendParagraph(content);
+    const lines = content.split('\n');
+    for (const line of lines) {
+      body.appendParagraph(line);
+    }
 
     // 処理済みとして記録
     processedIds.add(file.getId());
@@ -93,11 +96,11 @@ function checkNewMeetingTranscripts() {
 
 /**
  * 議事録まとめのファイル名から現在の最新日付を取得する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → Date(2026,4,11)
+ * 例: "議事録まとめ（2025/5/19~2026/05/18）" → Date(2026,4,18)
  */
 function extractCurrentLatestDate(title) {
-  // 末尾の日付部分を抽出: ~YYYY/MM/DD) のパターン
-  const match = title.match(/~(\d{4})\/(\d{2})\/(\d{2})/);
+  // 末尾の日付部分を抽出: ~YYYY/MM/DD（全角/半角括弧どちらも対応）
+  const match = title.match(/~(\d{4})\/(\d{2})\/(\d{2})[）)]/);
   if (match) {
     return new Date(parseInt(match[1]), parseInt(match[2]) - 1, parseInt(match[3]));
   }
@@ -133,8 +136,8 @@ function updateSummaryDocTitle(latestDate) {
   const day = String(latestDate.getDate()).padStart(2, '0');
   const newDateStr = `${year}/${month}/${day}`;
 
-  // "~日付)" の部分を置換
-  const newTitle = currentTitle.replace(/~[\d/年月日-]+\)/, `~${newDateStr})`);
+  // "~日付）" または "~日付)" の部分を置換（全角・半角括弧どちらも対応）
+  const newTitle = currentTitle.replace(/~[\d/年月日-]+[）)]/, `~${newDateStr}）`);
 
   if (newTitle !== currentTitle) {
     file.setName(newTitle);
