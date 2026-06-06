@@ -16,7 +16,7 @@
 // ========== 設定 ==========
 
 // 「議事録まとめ」ドキュメントのID（URLの /d/ と /edit の間の文字列）
-const SUMMARY_DOC_ID = '1bh_KLkifsF8eyDMVB1vD2BwmKzJQwqfgYAvgr4UUSoE';
+const SUMMARY_DOC_ID = '1KN8IbhGp6wzjxskLvNvz4MxfuogYU0-iPlr8k8rBlgA';
 
 // 処理済みファイルIDを記録するPropertiesServiceのキー
 const PROCESSED_KEY = 'processedTranscriptIds';
