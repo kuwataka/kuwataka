@@ -1,7 +1,7 @@
 /**
  * 会議文字起こし自動まとめスクリプト
  *
- * Google Meetの文字起こしファイル（Gemini メモ）がDriveに追加されたとき、
+ * Google Meetの文字起こしファイル（Gemini メモ）またはテキストファイルがDriveに追加されたとき、
  * 「議事録まとめ」ドキュメントの末尾にその内容を追記し、
  * ファイル名の最新会議日を更新する。
  *
@@ -9,14 +9,17 @@
  * 1. Google Apps Script (script.google.com) で新しいプロジェクトを作成
  * 2. このファイルの内容を貼り付ける
  * 3. SUMMARY_DOC_ID を「議事録まとめ」ドキュメントのIDに変更する
- * 4. 「実行 > checkNewMeetingTranscripts を実行」でテスト
- * 5. トリガーを設定: 「時間主導型」> 「時間ベースのタイマー」> 「1時間おき」
+ * 4. TRANSCRIPT_FOLDER_ID を文字起こしファイルが置かれるフォルダIDに変更する（未設定の場合はDrive全体を検索）
+ * 5. 「実行 > setupTrigger を実行」でトリガーを自動設定する
  */
 
 // ========== 設定 ==========
 
 // 「議事録まとめ」ドキュメントのID（URLの /d/ と /edit の間の文字列）
 const SUMMARY_DOC_ID = '1bh_KLkifsF8eyDMVB1vD2BwmKzJQwqfgYAvgr4UUSoE';
+
+// 文字起こしファイルが置かれるフォルダのID（空文字列の場合はDrive全体を検索）
+const TRANSCRIPT_FOLDER_ID = '';
 
 // 処理済みファイルIDを記録するPropertiesServiceのキー
 const PROCESSED_KEY = 'processedTranscriptIds';
@@ -59,16 +62,31 @@ function checkNewMeetingTranscripts() {
 
   for (const file of transcriptFiles) {
     const fileDate = extractDateFromTitle(file.getName());
-    const content = getDocumentContent(file);
+    const content = getFileContent(file);
 
     if (!content) {
       Logger.log(`内容を取得できませんでした: ${file.getName()}`);
       continue;
     }
 
-    // 末尾に区切り線と内容を追記
+    // 末尾に区切り線を追加
     body.appendHorizontalRule();
-    body.appendParagraph(content);
+
+    // 会議日ヘッダーを追加
+    const headerText = fileDate
+      ? `■ ${Utilities.formatDate(fileDate, 'Asia/Tokyo', 'yyyy/MM/dd')} 会議メモ`
+      : `■ ${file.getName()}`;
+    const heading = body.appendParagraph(headerText);
+    heading.setHeading(DocumentApp.ParagraphHeading.HEADING2);
+
+    // コンテンツをパラグラフ単位で追記
+    const paragraphs = content.split(/\n\n+/);
+    for (const para of paragraphs) {
+      const trimmed = para.trim();
+      if (trimmed) {
+        body.appendParagraph(trimmed);
+      }
+    }
 
     // 処理済みとして記録
     processedIds.add(file.getId());
@@ -93,10 +111,9 @@ function checkNewMeetingTranscripts() {
 
 /**
  * 議事録まとめのファイル名から現在の最新日付を取得する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → Date(2026,4,11)
+ * 例: "議事録まとめ（2025/5/19~2026/05/11）" → Date(2026,4,11)
  */
 function extractCurrentLatestDate(title) {
-  // 末尾の日付部分を抽出: ~YYYY/MM/DD) のパターン
   const match = title.match(/~(\d{4})\/(\d{2})\/(\d{2})/);
   if (match) {
     return new Date(parseInt(match[1]), parseInt(match[2]) - 1, parseInt(match[3]));
@@ -122,7 +139,8 @@ function extractDateFromTitle(title) {
 
 /**
  * 議事録まとめのタイトルを最新会議日で更新する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → "議事録まとめ（2025/5/19~2026/05/18)"
+ * 例: "議事録まとめ（2025/5/19~2026/05/11）" → "議事録まとめ（2025/5/19~2026/05/18）"
+ * 全角括弧（）・半角括弧()の両方に対応
  */
 function updateSummaryDocTitle(latestDate) {
   const file = DriveApp.getFileById(SUMMARY_DOC_ID);
@@ -133,8 +151,10 @@ function updateSummaryDocTitle(latestDate) {
   const day = String(latestDate.getDate()).padStart(2, '0');
   const newDateStr = `${year}/${month}/${day}`;
 
-  // "~日付)" の部分を置換
-  const newTitle = currentTitle.replace(/~[\d/年月日-]+\)/, `~${newDateStr})`);
+  // 末尾の括弧（全角・半角）を保持したまま日付部分を置換
+  const closingParenMatch = currentTitle.match(/~[\d/年月日-]+([）)])/);
+  const closingParen = closingParenMatch ? closingParenMatch[1] : '）';
+  const newTitle = currentTitle.replace(/~[\d/年月日-]+[）)]/, `~${newDateStr}${closingParen}`);
 
   if (newTitle !== currentTitle) {
     file.setName(newTitle);
@@ -143,19 +163,28 @@ function updateSummaryDocTitle(latestDate) {
 }
 
 /**
- * 未処理の文字起こしファイルを検索する
+ * 未処理の文字起こしファイルを検索する（Google Docs・テキストファイル両対応）
  */
 function findNewTranscriptFiles(processedIds) {
   const results = [];
+  const mimeTypes = [
+    'application/vnd.google-apps.document',
+    'text/plain',
+  ];
 
   for (const pattern of TRANSCRIPT_PATTERNS) {
-    const query = `title contains '${pattern}' and mimeType = 'application/vnd.google-apps.document'`;
-    const files = DriveApp.searchFiles(query);
+    for (const mimeType of mimeTypes) {
+      let query = `title contains '${pattern}' and mimeType = '${mimeType}' and trashed = false`;
+      if (TRANSCRIPT_FOLDER_ID) {
+        query += ` and '${TRANSCRIPT_FOLDER_ID}' in parents`;
+      }
+      const files = DriveApp.searchFiles(query);
 
-    while (files.hasNext()) {
-      const file = files.next();
-      if (!processedIds.has(file.getId()) && file.getId() !== SUMMARY_DOC_ID) {
-        results.push(file);
+      while (files.hasNext()) {
+        const file = files.next();
+        if (!processedIds.has(file.getId()) && file.getId() !== SUMMARY_DOC_ID) {
+          results.push(file);
+        }
       }
     }
   }
@@ -170,12 +199,17 @@ function findNewTranscriptFiles(processedIds) {
 }
 
 /**
- * Google DocumentファイルからプレーンテキストでBodyを取得する
+ * ファイルの内容を取得する（Google Docs・テキストファイル両対応）
  */
-function getDocumentContent(file) {
+function getFileContent(file) {
   try {
-    const doc = DocumentApp.openById(file.getId());
-    return doc.getBody().getText();
+    const mimeType = file.getMimeType();
+    if (mimeType === 'application/vnd.google-apps.document') {
+      const doc = DocumentApp.openById(file.getId());
+      return doc.getBody().getText();
+    } else {
+      return file.getBlob().getDataAsString('UTF-8');
+    }
   } catch (e) {
     Logger.log(`ファイル読み取りエラー (${file.getName()}): ${e.message}`);
     return null;
@@ -207,4 +241,25 @@ function resetProcessedIds() {
   const props = PropertiesService.getScriptProperties();
   props.deleteProperty(PROCESSED_KEY);
   Logger.log('処理済みIDをリセットしました。');
+}
+
+/**
+ * 時間主導型トリガーをセットアップする（初回のみ実行）
+ * checkNewMeetingTranscripts を1時間おきに自動実行する
+ */
+function setupTrigger() {
+  // 既存の同名トリガーを削除（重複防止）
+  ScriptApp.getProjectTriggers().forEach(trigger => {
+    if (trigger.getHandlerFunction() === 'checkNewMeetingTranscripts') {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  });
+
+  // 1時間おきのトリガーを新規作成
+  ScriptApp.newTrigger('checkNewMeetingTranscripts')
+    .timeBased()
+    .everyHours(1)
+    .create();
+
+  Logger.log('トリガーをセットアップしました（1時間おき）。');
 }
