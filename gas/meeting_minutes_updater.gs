@@ -16,7 +16,7 @@
 // ========== 設定 ==========
 
 // 「議事録まとめ」ドキュメントのID（URLの /d/ と /edit の間の文字列）
-const SUMMARY_DOC_ID = '1bh_KLkifsF8eyDMVB1vD2BwmKzJQwqfgYAvgr4UUSoE';
+const SUMMARY_DOC_ID = '1g0m2NUM2JN3turymEL6Wcmw55Ffqdio-3YRzVMneM5E';
 
 // 処理済みファイルIDを記録するPropertiesServiceのキー
 const PROCESSED_KEY = 'processedTranscriptIds';
@@ -93,7 +93,7 @@ function checkNewMeetingTranscripts() {
 
 /**
  * 議事録まとめのファイル名から現在の最新日付を取得する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → Date(2026,4,11)
+ * 例: "議事録まとめ（2025/5/19~2026/05/11）" → Date(2026,4,11)
  */
 function extractCurrentLatestDate(title) {
   // 末尾の日付部分を抽出: ~YYYY/MM/DD) のパターン
@@ -122,7 +122,7 @@ function extractDateFromTitle(title) {
 
 /**
  * 議事録まとめのタイトルを最新会議日で更新する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → "議事録まとめ（2025/5/19~2026/05/18)"
+ * 例: "議事録まとめ（2025/5/19~2026/05/11）" → "議事録まとめ（2025/5/19~2026/05/18）"
  */
 function updateSummaryDocTitle(latestDate) {
   const file = DriveApp.getFileById(SUMMARY_DOC_ID);
@@ -133,8 +133,8 @@ function updateSummaryDocTitle(latestDate) {
   const day = String(latestDate.getDate()).padStart(2, '0');
   const newDateStr = `${year}/${month}/${day}`;
 
-  // "~日付)" の部分を置換
-  const newTitle = currentTitle.replace(/~[\d/年月日-]+\)/, `~${newDateStr})`);
+  // "~日付）" の部分を置換（全角括弧に対応）
+  const newTitle = currentTitle.replace(/~[\d/年月日-]+）/, `~${newDateStr}）`);
 
   if (newTitle !== currentTitle) {
     file.setName(newTitle);
