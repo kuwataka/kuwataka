@@ -8,15 +8,15 @@
  * 【セットアップ手順】
  * 1. Google Apps Script (script.google.com) で新しいプロジェクトを作成
  * 2. このファイルの内容を貼り付ける
- * 3. SUMMARY_DOC_ID を「議事録まとめ」ドキュメントのIDに変更する
- * 4. 「実行 > checkNewMeetingTranscripts を実行」でテスト
- * 5. トリガーを設定: 「時間主導型」> 「時間ベースのタイマー」> 「1時間おき」
+ * 3. 「実行 > checkNewMeetingTranscripts を実行」でテスト
+ *    （「議事録まとめ」ドキュメントは更新日時が最新のものが自動選択されます）
+ * 4. トリガーを設定: 「時間主導型」> 「時間ベースのタイマー」> 「1時間おき」
  */
 
 // ========== 設定 ==========
 
-// 「議事録まとめ」ドキュメントのID（URLの /d/ と /edit の間の文字列）
-const SUMMARY_DOC_ID = '1bh_KLkifsF8eyDMVB1vD2BwmKzJQwqfgYAvgr4UUSoE';
+// 「議事録まとめ」ドキュメントのタイトルに含まれるキーワード
+const SUMMARY_DOC_TITLE_KEYWORD = '議事録まとめ';
 
 // 処理済みファイルIDを記録するPropertiesServiceのキー
 const PROCESSED_KEY = 'processedTranscriptIds';
@@ -43,8 +43,13 @@ const DATE_PATTERNS = [
  */
 function checkNewMeetingTranscripts() {
   const processedIds = getProcessedIds();
-  const summaryDoc = DocumentApp.openById(SUMMARY_DOC_ID);
-  const transcriptFiles = findNewTranscriptFiles(processedIds);
+  const summaryFile = getLatestSummaryFile();
+  if (!summaryFile) {
+    Logger.log('議事録まとめドキュメントが見つかりませんでした。');
+    return;
+  }
+  const summaryDoc = DocumentApp.openById(summaryFile.getId());
+  const transcriptFiles = findNewTranscriptFiles(processedIds, summaryFile.getId());
 
   if (transcriptFiles.length === 0) {
     Logger.log('新しい文字起こしファイルは見つかりませんでした。');
@@ -84,7 +89,7 @@ function checkNewMeetingTranscripts() {
 
   // ファイル名を更新
   if (latestMeetingDate) {
-    updateSummaryDocTitle(latestMeetingDate);
+    updateSummaryDocTitle(summaryFile, latestMeetingDate);
   }
 
   saveProcessedIds(processedIds);
@@ -121,11 +126,29 @@ function extractDateFromTitle(title) {
 }
 
 /**
+ * 最新の「議事録まとめ」ドキュメントファイルを取得する（更新日時が最も新しいもの）
+ */
+function getLatestSummaryFile() {
+  const query = `title contains '${SUMMARY_DOC_TITLE_KEYWORD}' and mimeType = 'application/vnd.google-apps.document'`;
+  const files = DriveApp.searchFiles(query);
+  let latestFile = null;
+  let latestTime = 0;
+  while (files.hasNext()) {
+    const file = files.next();
+    const t = file.getLastUpdated().getTime();
+    if (t > latestTime) {
+      latestTime = t;
+      latestFile = file;
+    }
+  }
+  return latestFile;
+}
+
+/**
  * 議事録まとめのタイトルを最新会議日で更新する
  * 例: "議事録まとめ（2025/5/19~2026/05/11)" → "議事録まとめ（2025/5/19~2026/05/18)"
  */
-function updateSummaryDocTitle(latestDate) {
-  const file = DriveApp.getFileById(SUMMARY_DOC_ID);
+function updateSummaryDocTitle(file, latestDate) {
   const currentTitle = file.getName();
 
   const year = latestDate.getFullYear();
@@ -145,7 +168,7 @@ function updateSummaryDocTitle(latestDate) {
 /**
  * 未処理の文字起こしファイルを検索する
  */
-function findNewTranscriptFiles(processedIds) {
+function findNewTranscriptFiles(processedIds, summaryFileId) {
   const results = [];
 
   for (const pattern of TRANSCRIPT_PATTERNS) {
@@ -154,7 +177,7 @@ function findNewTranscriptFiles(processedIds) {
 
     while (files.hasNext()) {
       const file = files.next();
-      if (!processedIds.has(file.getId()) && file.getId() !== SUMMARY_DOC_ID) {
+      if (!processedIds.has(file.getId()) && file.getId() !== summaryFileId) {
         results.push(file);
       }
     }
