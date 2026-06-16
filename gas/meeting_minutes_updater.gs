@@ -59,16 +59,24 @@ function checkNewMeetingTranscripts() {
 
   for (const file of transcriptFiles) {
     const fileDate = extractDateFromTitle(file.getName());
-    const content = getDocumentContent(file);
+    const paragraphs = getDocumentParagraphs(file);
 
-    if (!content) {
+    if (paragraphs === null) {
       Logger.log(`内容を取得できませんでした: ${file.getName()}`);
       continue;
     }
 
-    // 末尾に区切り線と内容を追記
+    // 末尾に区切り線を追加
     body.appendHorizontalRule();
-    body.appendParagraph(content);
+
+    // 会議タイトルを見出しとして追記
+    body.appendParagraph(file.getName())
+      .setHeading(DocumentApp.ParagraphHeading.HEADING2);
+
+    // 本文を段落ごとに追記
+    for (const text of paragraphs) {
+      body.appendParagraph(text);
+    }
 
     // 処理済みとして記録
     processedIds.add(file.getId());
@@ -93,10 +101,10 @@ function checkNewMeetingTranscripts() {
 
 /**
  * 議事録まとめのファイル名から現在の最新日付を取得する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → Date(2026,4,11)
+ * 例: "議事録まとめ（2025/5/19~2026/05/11）" → Date(2026,4,11)
  */
 function extractCurrentLatestDate(title) {
-  // 末尾の日付部分を抽出: ~YYYY/MM/DD) のパターン
+  // 末尾の日付部分を抽出: ~YYYY/MM/DD） のパターン（全角括弧対応）
   const match = title.match(/~(\d{4})\/(\d{2})\/(\d{2})/);
   if (match) {
     return new Date(parseInt(match[1]), parseInt(match[2]) - 1, parseInt(match[3]));
@@ -122,7 +130,8 @@ function extractDateFromTitle(title) {
 
 /**
  * 議事録まとめのタイトルを最新会議日で更新する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → "議事録まとめ（2025/5/19~2026/05/18)"
+ * 例: "議事録まとめ（2025/5/19~最新会議日）" → "議事録まとめ（2025/5/19~2026/05/18）"
+ * 例: "議事録まとめ（2025/5/19~2026/05/11）" → "議事録まとめ（2025/5/19~2026/05/18）"
  */
 function updateSummaryDocTitle(latestDate) {
   const file = DriveApp.getFileById(SUMMARY_DOC_ID);
@@ -133,8 +142,8 @@ function updateSummaryDocTitle(latestDate) {
   const day = String(latestDate.getDate()).padStart(2, '0');
   const newDateStr = `${year}/${month}/${day}`;
 
-  // "~日付)" の部分を置換
-  const newTitle = currentTitle.replace(/~[\d/年月日-]+\)/, `~${newDateStr})`);
+  // "~任意の文字）" の部分を置換（全角括弧に対応、初回の「最新会議日」プレースホルダーも処理）
+  const newTitle = currentTitle.replace(/~[^）]+）/, `~${newDateStr}）`);
 
   if (newTitle !== currentTitle) {
     file.setName(newTitle);
@@ -170,12 +179,19 @@ function findNewTranscriptFiles(processedIds) {
 }
 
 /**
- * Google DocumentファイルからプレーンテキストでBodyを取得する
+ * Google Documentファイルから段落テキストの配列を取得する
+ * 改行・段落構造を保持して返す
  */
-function getDocumentContent(file) {
+function getDocumentParagraphs(file) {
   try {
     const doc = DocumentApp.openById(file.getId());
-    return doc.getBody().getText();
+    const body = doc.getBody();
+    const paragraphs = [];
+    for (let i = 0; i < body.getNumChildren(); i++) {
+      const child = body.getChild(i);
+      paragraphs.push(child.getText());
+    }
+    return paragraphs;
   } catch (e) {
     Logger.log(`ファイル読み取りエラー (${file.getName()}): ${e.message}`);
     return null;
