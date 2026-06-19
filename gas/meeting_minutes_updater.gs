@@ -1,7 +1,7 @@
 /**
  * 会議文字起こし自動まとめスクリプト
  *
- * Google Meetの文字起こしファイル（Gemini メモ）がDriveに追加されたとき、
+ * Google Meetの文字起こしファイル（Gemini メモ等）がDriveに追加されたとき、
  * 「議事録まとめ」ドキュメントの末尾にその内容を追記し、
  * ファイル名の最新会議日を更新する。
  *
@@ -59,18 +59,18 @@ function checkNewMeetingTranscripts() {
 
   for (const file of transcriptFiles) {
     const fileDate = extractDateFromTitle(file.getName());
-    const content = getDocumentContent(file);
+    const content = getFileContent(file);
 
     if (!content) {
       Logger.log(`内容を取得できませんでした: ${file.getName()}`);
       continue;
     }
 
-    // 末尾に区切り線と内容を追記
+    // 末尾に区切り線・会議タイトル・内容を追記
     body.appendHorizontalRule();
+    body.appendParagraph(file.getName()).setHeading(DocumentApp.ParagraphHeading.HEADING2);
     body.appendParagraph(content);
 
-    // 処理済みとして記録
     processedIds.add(file.getId());
 
     if (fileDate && (!latestMeetingDate || fileDate > latestMeetingDate)) {
@@ -82,7 +82,6 @@ function checkNewMeetingTranscripts() {
 
   summaryDoc.saveAndClose();
 
-  // ファイル名を更新
   if (latestMeetingDate) {
     updateSummaryDocTitle(latestMeetingDate);
   }
@@ -93,10 +92,9 @@ function checkNewMeetingTranscripts() {
 
 /**
  * 議事録まとめのファイル名から現在の最新日付を取得する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → Date(2026,4,11)
+ * 例: "議事録まとめ（2025/5/19~2026/05/11）" → Date(2026,4,11)
  */
 function extractCurrentLatestDate(title) {
-  // 末尾の日付部分を抽出: ~YYYY/MM/DD) のパターン
   const match = title.match(/~(\d{4})\/(\d{2})\/(\d{2})/);
   if (match) {
     return new Date(parseInt(match[1]), parseInt(match[2]) - 1, parseInt(match[3]));
@@ -111,10 +109,7 @@ function extractDateFromTitle(title) {
   for (const pattern of DATE_PATTERNS) {
     const match = title.match(pattern);
     if (match) {
-      const year = parseInt(match[1]);
-      const month = parseInt(match[2]) - 1;
-      const day = parseInt(match[3]);
-      return new Date(year, month, day);
+      return new Date(parseInt(match[1]), parseInt(match[2]) - 1, parseInt(match[3]));
     }
   }
   return null;
@@ -122,7 +117,8 @@ function extractDateFromTitle(title) {
 
 /**
  * 議事録まとめのタイトルを最新会議日で更新する
- * 例: "議事録まとめ（2025/5/19~2026/05/11)" → "議事録まとめ（2025/5/19~2026/05/18)"
+ * 例: "議事録まとめ（2025/5/19~最新会議日）" → "議事録まとめ（2025/5/19~2026/05/11）"
+ * 例: "議事録まとめ（2025/5/19~2026/05/11）" → "議事録まとめ（2025/5/19~2026/05/18）"
  */
 function updateSummaryDocTitle(latestDate) {
   const file = DriveApp.getFileById(SUMMARY_DOC_ID);
@@ -133,8 +129,8 @@ function updateSummaryDocTitle(latestDate) {
   const day = String(latestDate.getDate()).padStart(2, '0');
   const newDateStr = `${year}/${month}/${day}`;
 
-  // "~日付)" の部分を置換
-  const newTitle = currentTitle.replace(/~[\d/年月日-]+\)/, `~${newDateStr})`);
+  // "~日付）" または "~最新会議日）" の部分を置換（全角・半角括弧両対応）
+  const newTitle = currentTitle.replace(/~[^）)]+[）)]/, `~${newDateStr}）`);
 
   if (newTitle !== currentTitle) {
     file.setName(newTitle);
@@ -143,19 +139,25 @@ function updateSummaryDocTitle(latestDate) {
 }
 
 /**
- * 未処理の文字起こしファイルを検索する
+ * 未処理の文字起こしファイルを検索する（Google Doc + プレーンテキスト両対応）
  */
 function findNewTranscriptFiles(processedIds) {
+  const mimeTypes = [
+    'application/vnd.google-apps.document',
+    'text/plain',
+  ];
   const results = [];
 
   for (const pattern of TRANSCRIPT_PATTERNS) {
-    const query = `title contains '${pattern}' and mimeType = 'application/vnd.google-apps.document'`;
-    const files = DriveApp.searchFiles(query);
+    for (const mimeType of mimeTypes) {
+      const query = `title contains '${pattern}' and mimeType = '${mimeType}'`;
+      const files = DriveApp.searchFiles(query);
 
-    while (files.hasNext()) {
-      const file = files.next();
-      if (!processedIds.has(file.getId()) && file.getId() !== SUMMARY_DOC_ID) {
-        results.push(file);
+      while (files.hasNext()) {
+        const file = files.next();
+        if (!processedIds.has(file.getId()) && file.getId() !== SUMMARY_DOC_ID) {
+          results.push(file);
+        }
       }
     }
   }
@@ -170,12 +172,16 @@ function findNewTranscriptFiles(processedIds) {
 }
 
 /**
- * Google DocumentファイルからプレーンテキストでBodyを取得する
+ * ファイルの内容をテキストで取得する（Google Doc・プレーンテキスト両対応）
  */
-function getDocumentContent(file) {
+function getFileContent(file) {
   try {
-    const doc = DocumentApp.openById(file.getId());
-    return doc.getBody().getText();
+    const mimeType = file.getMimeType();
+    if (mimeType === 'application/vnd.google-apps.document') {
+      return DocumentApp.openById(file.getId()).getBody().getText();
+    } else {
+      return file.getBlob().getDataAsString('UTF-8');
+    }
   } catch (e) {
     Logger.log(`ファイル読み取りエラー (${file.getName()}): ${e.message}`);
     return null;
