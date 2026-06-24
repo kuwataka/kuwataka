@@ -16,10 +16,15 @@
 // ========== 設定 ==========
 
 // 「議事録まとめ」ドキュメントのID（URLの /d/ と /edit の間の文字列）
-const SUMMARY_DOC_ID = '1bh_KLkifsF8eyDMVB1vD2BwmKzJQwqfgYAvgr4UUSoE';
+// 2026/06/22 更新: 最新の続きドキュメント（2025/5/19~2026/06/22）に変更
+const SUMMARY_DOC_ID = '1hYkzxYXMRAbEwCzwwD7WxvqKPceENAjzdTFZq35Z6OA';
 
 // 処理済みファイルIDを記録するPropertiesServiceのキー
 const PROCESSED_KEY = 'processedTranscriptIds';
+
+// この日時以降に作成されたファイルのみを処理対象とする（既追記済みコンテンツの重複防止）
+// 現在の議事録まとめ（2025/5/19~2026/06/22）が作成された翌日を起点とする
+const MIN_TRANSCRIPT_CREATED_DATE = '2026-06-23T00:00:00Z';
 
 // 検索対象のファイルタイトルパターン（部分一致）
 const TRANSCRIPT_PATTERNS = [
@@ -149,7 +154,8 @@ function findNewTranscriptFiles(processedIds) {
   const results = [];
 
   for (const pattern of TRANSCRIPT_PATTERNS) {
-    const query = `title contains '${pattern}' and mimeType = 'application/vnd.google-apps.document'`;
+    // MIN_TRANSCRIPT_CREATED_DATE 以降に作成されたファイルのみ対象
+    const query = `title contains '${pattern}' and mimeType = 'application/vnd.google-apps.document' and createdTime > '${MIN_TRANSCRIPT_CREATED_DATE}'`;
     const files = DriveApp.searchFiles(query);
 
     while (files.hasNext()) {
