@@ -4,22 +4,41 @@
  * Google Meetの文字起こしファイル（Gemini メモ）がDriveに追加されたとき、
  * 「議事録まとめ」ドキュメントの末尾にその内容を追記し、
  * ファイル名の最新会議日を更新する。
+ * 月をまたいだ会議を検出すると、新しい「議事録まとめ（開始日~最新会議日）」
+ * ドキュメントを自動作成して以降の追記先を切り替える。
+ *
+ * 【NotebookLMについての注意】
+ * NotebookLMにはソースを追加するための公開APIが存在しないため、
+ * このスクリプトから自動追加することはできない。
+ * 代わりに、ドキュメントを更新するたびに（特に月替わりで新規ドキュメントを
+ * 作成したときは）NOTIFY_EMAIL宛にメールで通知するので、
+ * 通知を見たら手動で【KB】社内会議議事録にソースを追加/更新すること。
  *
  * 【セットアップ手順】
  * 1. Google Apps Script (script.google.com) で新しいプロジェクトを作成
  * 2. このファイルの内容を貼り付ける
  * 3. SUMMARY_DOC_ID を「議事録まとめ」ドキュメントのIDに変更する
- * 4. 「実行 > checkNewMeetingTranscripts を実行」でテスト
- * 5. トリガーを設定: 「時間主導型」> 「時間ベースのタイマー」> 「1時間おき」
+ * 4. 必要に応じて NOTIFY_EMAIL を通知を受け取りたいアドレスに変更する
+ *    （空のままなら実行アカウント自身に通知される）
+ * 5. 「実行 > checkNewMeetingTranscripts を実行」でテスト
+ * 6. トリガーを設定: 「時間主導型」> 「時間ベースのタイマー」> 「1時間おき」
  */
 
 // ========== 設定 ==========
 
-// 「議事録まとめ」ドキュメントのID（URLの /d/ と /edit の間の文字列）
+// 「議事録まとめ」ドキュメントの初期ID（URLの /d/ と /edit の間の文字列）
+// 月替わりで新しいドキュメントが作られた後は、実際に使われるIDは
+// PropertiesService（CURRENT_DOC_ID_KEY）で管理される。
 const SUMMARY_DOC_ID = '1bh_KLkifsF8eyDMVB1vD2BwmKzJQwqfgYAvgr4UUSoE';
+
+// NotebookLM追加のリマインドメールを送る宛先。空文字なら実行アカウント宛。
+const NOTIFY_EMAIL = '';
 
 // 処理済みファイルIDを記録するPropertiesServiceのキー
 const PROCESSED_KEY = 'processedTranscriptIds';
+
+// 現在の追記先ドキュメントIDを記録するPropertiesServiceのキー
+const CURRENT_DOC_ID_KEY = 'currentSummaryDocId';
 
 // 検索対象のファイルタイトルパターン（部分一致）
 const TRANSCRIPT_PATTERNS = [
@@ -43,8 +62,8 @@ const DATE_PATTERNS = [
  */
 function checkNewMeetingTranscripts() {
   const processedIds = getProcessedIds();
-  const summaryDoc = DocumentApp.openById(SUMMARY_DOC_ID);
-  const transcriptFiles = findNewTranscriptFiles(processedIds);
+  let currentDocId = getCurrentSummaryDocId();
+  const transcriptFiles = findNewTranscriptFiles(processedIds, currentDocId);
 
   if (transcriptFiles.length === 0) {
     Logger.log('新しい文字起こしファイルは見つかりませんでした。');
@@ -54,8 +73,11 @@ function checkNewMeetingTranscripts() {
   // 作成日順にソート（古い順）
   transcriptFiles.sort((a, b) => a.getDateCreated() - b.getDateCreated());
 
+  let summaryDoc = DocumentApp.openById(currentDocId);
   let latestMeetingDate = extractCurrentLatestDate(summaryDoc.getName());
-  const body = summaryDoc.getBody();
+  let currentYearMonth = latestMeetingDate ? formatYearMonth(latestMeetingDate) : null;
+  const newlyCreatedDocs = [];
+  const updatedDocIds = new Set();
 
   for (const file of transcriptFiles) {
     const fileDate = extractDateFromTitle(file.getName());
@@ -66,9 +88,23 @@ function checkNewMeetingTranscripts() {
       continue;
     }
 
+    // 月が変わっていたら、現在のドキュメントを確定して新しいドキュメントを作成する
+    if (fileDate && currentYearMonth && formatYearMonth(fileDate) !== currentYearMonth) {
+      finalizeDoc(summaryDoc, currentDocId, latestMeetingDate);
+
+      const newDoc = createNewSummaryDoc(fileDate, currentDocId);
+      currentDocId = newDoc.getId();
+      summaryDoc = newDoc;
+      latestMeetingDate = fileDate;
+      currentYearMonth = formatYearMonth(fileDate);
+      newlyCreatedDocs.push(newDoc.getName());
+    }
+
     // 末尾に区切り線と内容を追記
+    const body = summaryDoc.getBody();
     body.appendHorizontalRule();
     body.appendParagraph(content);
+    updatedDocIds.add(currentDocId);
 
     // 処理済みとして記録
     processedIds.add(file.getId());
@@ -76,19 +112,57 @@ function checkNewMeetingTranscripts() {
     if (fileDate && (!latestMeetingDate || fileDate > latestMeetingDate)) {
       latestMeetingDate = fileDate;
     }
+    if (!currentYearMonth && fileDate) {
+      currentYearMonth = formatYearMonth(fileDate);
+    }
 
-    Logger.log(`追記完了: ${file.getName()}`);
+    Logger.log(`追記完了: ${file.getName()} → ${summaryDoc.getName()}`);
   }
 
-  summaryDoc.saveAndClose();
+  finalizeDoc(summaryDoc, currentDocId, latestMeetingDate);
 
-  // ファイル名を更新
-  if (latestMeetingDate) {
-    updateSummaryDocTitle(latestMeetingDate);
-  }
-
+  saveCurrentSummaryDocId(currentDocId);
   saveProcessedIds(processedIds);
+
+  if (updatedDocIds.size > 0) {
+    notifyNotebookLmUpdate([...updatedDocIds], newlyCreatedDocs);
+  }
+
   Logger.log('処理が完了しました。');
+}
+
+/**
+ * ドキュメントを保存し、最新会議日でファイル名を更新する
+ */
+function finalizeDoc(doc, docId, latestMeetingDate) {
+  doc.saveAndClose();
+  if (latestMeetingDate) {
+    updateSummaryDocTitle(docId, latestMeetingDate);
+  }
+}
+
+/**
+ * 月替わり用に新しい「議事録まとめ」ドキュメントを作成する
+ * 元のドキュメントと同じフォルダに配置し、タイトルは
+ * "議事録まとめ（{開始日}~{開始日})" とする（末尾はfinalizeDocで更新される）
+ */
+function createNewSummaryDoc(startDate, previousDocId) {
+  const startDateStr = formatDate(startDate);
+  const title = `議事録まとめ（${startDateStr}~${startDateStr})`;
+  const newDoc = DocumentApp.create(title);
+
+  // 元のドキュメントと同じフォルダに移動する
+  const previousFile = DriveApp.getFileById(previousDocId);
+  const parents = previousFile.getParents();
+  if (parents.hasNext()) {
+    const folder = parents.next();
+    const newFile = DriveApp.getFileById(newDoc.getId());
+    folder.addFile(newFile);
+    DriveApp.getRootFolder().removeFile(newFile);
+  }
+
+  Logger.log(`月替わりのため新規ドキュメントを作成しました: ${title}`);
+  return newDoc;
 }
 
 /**
@@ -124,14 +198,10 @@ function extractDateFromTitle(title) {
  * 議事録まとめのタイトルを最新会議日で更新する
  * 例: "議事録まとめ（2025/5/19~2026/05/11)" → "議事録まとめ（2025/5/19~2026/05/18)"
  */
-function updateSummaryDocTitle(latestDate) {
-  const file = DriveApp.getFileById(SUMMARY_DOC_ID);
+function updateSummaryDocTitle(docId, latestDate) {
+  const file = DriveApp.getFileById(docId);
   const currentTitle = file.getName();
-
-  const year = latestDate.getFullYear();
-  const month = String(latestDate.getMonth() + 1).padStart(2, '0');
-  const day = String(latestDate.getDate()).padStart(2, '0');
-  const newDateStr = `${year}/${month}/${day}`;
+  const newDateStr = formatDate(latestDate);
 
   // "~日付)" の部分を置換
   const newTitle = currentTitle.replace(/~[\d/年月日-]+\)/, `~${newDateStr})`);
@@ -143,9 +213,43 @@ function updateSummaryDocTitle(latestDate) {
 }
 
 /**
+ * Dateを "YYYY/MM/DD" 形式の文字列に変換する
+ */
+function formatDate(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}/${month}/${day}`;
+}
+
+/**
+ * Dateを "YYYY-MM" 形式の年月文字列に変換する（月の比較用）
+ */
+function formatYearMonth(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/**
+ * 現在の追記先「議事録まとめ」ドキュメントIDを取得する
+ * 未設定の場合は初期値（SUMMARY_DOC_ID）を使用する
+ */
+function getCurrentSummaryDocId() {
+  const props = PropertiesService.getScriptProperties();
+  return props.getProperty(CURRENT_DOC_ID_KEY) || SUMMARY_DOC_ID;
+}
+
+/**
+ * 現在の追記先「議事録まとめ」ドキュメントIDを保存する
+ */
+function saveCurrentSummaryDocId(docId) {
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty(CURRENT_DOC_ID_KEY, docId);
+}
+
+/**
  * 未処理の文字起こしファイルを検索する
  */
-function findNewTranscriptFiles(processedIds) {
+function findNewTranscriptFiles(processedIds, currentDocId) {
   const results = [];
 
   for (const pattern of TRANSCRIPT_PATTERNS) {
@@ -154,7 +258,7 @@ function findNewTranscriptFiles(processedIds) {
 
     while (files.hasNext()) {
       const file = files.next();
-      if (!processedIds.has(file.getId()) && file.getId() !== SUMMARY_DOC_ID) {
+      if (!processedIds.has(file.getId()) && file.getId() !== currentDocId) {
         results.push(file);
       }
     }
@@ -180,6 +284,43 @@ function getDocumentContent(file) {
     Logger.log(`ファイル読み取りエラー (${file.getName()}): ${e.message}`);
     return null;
   }
+}
+
+/**
+ * NotebookLMへのソース追加/更新を促すメールを送信する
+ * （NotebookLMには公開APIが無いため、自動追加はできない）
+ */
+function notifyNotebookLmUpdate(updatedDocIds, newlyCreatedDocNames) {
+  const recipient = NOTIFY_EMAIL || Session.getActiveUser().getEmail();
+  if (!recipient) {
+    Logger.log('通知先メールアドレスが取得できなかったため、NotebookLM通知をスキップしました。');
+    return;
+  }
+
+  const updatedTitles = updatedDocIds.map(id => DriveApp.getFileById(id).getName());
+  const lines = [];
+
+  if (newlyCreatedDocNames.length > 0) {
+    lines.push('月替わりのため、以下の「議事録まとめ」ドキュメントを新規作成しました。');
+    lines.push('NotebookLMの【KB】社内会議議事録に新しいソースとして手動で追加してください。');
+    lines.push('');
+    newlyCreatedDocNames.forEach(name => lines.push(`・${name}`));
+    lines.push('');
+  }
+
+  lines.push('今回更新した「議事録まとめ」ドキュメント:');
+  updatedTitles.forEach(title => lines.push(`・${title}`));
+  lines.push('');
+  lines.push('NotebookLMには公開APIが無いため、この更新は自動反映されません。');
+  lines.push('【KB】社内会議議事録を開き、既存ソースの再同期（または新規ソースの追加）を行ってください。');
+
+  MailApp.sendEmail({
+    to: recipient,
+    subject: '【要対応】議事録まとめ更新 - NotebookLMへのソース反映をお願いします',
+    body: lines.join('\n'),
+  });
+
+  Logger.log(`NotebookLM反映のリマインドメールを送信しました: ${recipient}`);
 }
 
 /**
